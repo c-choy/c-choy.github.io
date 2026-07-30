@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<h2>COVID-19 Global Timeline</h2>
+<head>
+    <meta charset="UTF-8">
+    <div id="chart"></div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/d3-annotation/2.5.1/d3-annotation.min.js"></script>
+    <script src="https://d3js.org/d3.v5.min.js"></script>
+    <style>
+        body { font-family: sans-serif; margin: 20px; }
+        .line { fill: none; stroke-width: 2px; }
+
+        .intro-annotation .annotation-note-title {
+            font-weight: bold;
+            fill: #000000;
+            font-size: 26px;
+        }
+        .intro-annotation .annotation-note-label {
+            fill: #000000;
+            font-size: 20px;
+        }
+    </style>
+</head>
+<body>
+
+
+<script>
+const URLConfirmedGlobal = "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/refs/heads/master/csse_covid_19_data/csse_covid_19_time_series/time_series_covid19_confirmed_global.csv";
+const URLRecoveredGlobal = "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/refs/heads/master/csse_covid_19_data/csse_covid_19_time_series/time_series_covid19_recovered_global.csv";
+
+const datasetsConfig = [
+  { name: "Confirmed", url: URLConfirmedGlobal, color: "steelblue" },
+  { name: "Recovered", url: URLRecoveredGlobal, color: "#5cb85c" }
+];
+
+const margin = { top: 100, right: 140, bottom: 100, left: 70 };
+const width = 1200 - margin.left - margin.right;
+const height = 500 - margin.top - margin.bottom;
+
+// Extract date and data from CSV
+function processCSV(rawData) {
+  const dateColumns = rawData.columns.slice(4);
+  const parseDate = d3.timeParse("%-m/%-d/%y");
+
+  return dateColumns.map(dateString => ({
+    date: parseDate(dateString), // Date
+    value: d3.sum(rawData, d => +d[dateString]) // Sum of values from all countries at date
+  }));
+}
+
+const svg = d3.select("#chart")
+  .append("svg")
+  .attr("width", width + margin.left + margin.right)
+  .attr("height", height + margin.top + margin.bottom)
+  .append("g")
+  .attr("transform", `translate(${margin.left},${margin.top})`);
+
+// Add chart data
+Promise.all(datasetsConfig.map(d => d3.csv(d.url)))
+  .then(function(allRawData) {
+    const processedDatasets = allRawData.map((rawData, index) => ({
+      name: datasetsConfig[index].name,
+      color: datasetsConfig[index].color,
+      data: processCSV(rawData)
+    }));
+
+    // Function to find closest matching date
+    const bisectDate = d3.bisector(d => d.date).left;
+
+    // Intro
+    const introAnnotationGroup = svg.append("g")
+      .attr("class", "intro-annotation")
+      .style("cursor", "pointer");
+
+    const introX = width/2 - 200
+    const introY = 40
+    const introAnnotation1 = [{
+      note: {
+        title: "COVID-19 Global Timeline",
+        label: "This timeline displays global aggregates across Confirmed and Recovered cases. Click in this box to continue.",
+        wrap: 400
+      },
+      x: introX,
+      y: introY,
+      dx: 0,
+      dy: 0,
+      type: d3.annotationCalloutRect,
+      subject: { width: 400, height: 200 }
+    }];
+
+      
+    const introAnnotation2 = [{
+      note: {
+        title: "Hover Feature",
+        label: "You can move your cursor across the chart to inspect values at any date. Click on this text to start.",
+        wrap: 400
+      },
+      x: introX+525,
+      y: introY,
+      dx: -150,
+      dy: 0,
+      type: d3.annotationCalloutCircle,
+      subject: { radius:12 , radiusPadding:2 }
+    }];
+
+    introAnnotationGroup.call(d3.annotation().annotations(introAnnotation1));
+
+    introAnnotationGroup.on("click", function() {
+
+      // Hide first annotation and show second
+      introAnnotationGroup.transition()
+        .duration(200)
+        .style("opacity", 0)
+        .on("end", function() {
+          introAnnotationGroup.call(d3.annotation().annotations(introAnnotation2));
+          
+          introAnnotationGroup.transition()
+            .duration(200)
+            .style("opacity", 1);
+
+          // Hide second annotation to enable interaction
+          introAnnotationGroup.on("click", function() {
+            introAnnotationGroup.transition()
+              .duration(300)
+              .style("opacity", 0)
+              .remove();
+
+            overlay.attr("pointer-events", "all");
+          });
+        });
+    });
+
+
+    const firstDataset = processedDatasets[0].data;
+    const xExtent = d3.extent(firstDataset, d => d.date);
+    const globalMaxY = d3.max(processedDatasets, ds => d3.max(ds.data, d => d.value));
+
+    const x = d3.scaleTime().domain(xExtent).range([0, width]);
+    const y = d3.scaleLinear().domain([0, globalMaxY]).nice().range([height, 0]);
+
+    svg.append("g")
+      .attr("transform", `translate(0,${height})`)
+      .call(d3.axisBottom(x));
+
+    svg.append("g").call(d3.axisLeft(y).tickFormat(d3.format(".2s")));
+
+
+    // Data lines
+    const lineGenerator = d3.line()
+      .x(d => x(d.date))
+      .y(d => y(d.value));
+
+    processedDatasets.forEach(ds => {
+      svg.append("path")
+        .datum(ds.data)
+        .attr("class", "line")
+        .attr("stroke", ds.color)
+        .attr("d", lineGenerator);
+    });
+
+    const hoverGroup = svg.append("g");
+    
+    const overlay = svg.append("rect")
+      .attr("width", width)
+      .attr("height", height)
+      .attr("fill", "none")
+      .attr("pointer-events", "none"); // Interaction locked until into is dismissed
+
+    
+
+    // Chart interaction
+    overlay.on("mousemove", function() {
+      const mouseX = d3.mouse(this)[0];
+      const x0 = x.invert(mouseX);
+
+      const annotations = processedDatasets.map(ds => {
+        const idx = bisectDate(ds.data, x0, 1);
+        const d0 = ds.data[idx - 1];
+        const d1 = ds.data[idx];
+        
+        let d = d0;
+        if (d1 && d1.date) {
+           d = (x0 - d0.date > d1.date - x0) ? d1 : d0;
+        }
+
+        const dx = mouseX > width / 6 ? -40 : 40;
+        return {
+          note: {
+            title: `${ds.name}: ${d.value.toLocaleString()}`,
+            label: d3.timeFormat("%b %d, %Y")(d.date)
+          },
+          x: x(d.date),
+          y: y(d.value),
+          dx: dx,
+          dy: ds.name == "Recovered" ? 0 : -30,
+          color: ds.color,
+          type: d3.annotationCalloutCircle,
+          subject: { radius: 6, radiusPadding: 2 }
+        };
+      });
+
+      const makeAnnotations = d3.annotation().annotations(annotations);
+      hoverGroup.call(makeAnnotations);
+    })
+    .on("mouseout", function() {
+      hoverGroup.selectAll("*").remove();
+    });
+
+    
+    // Legend
+    const legend = svg.selectAll(".legend")
+      .data(processedDatasets)
+      .enter()
+      .append("g")
+      .attr("transform", (d, i) => `translate(${width + 15}, ${i * 25})`);
+
+    legend.append("rect").attr("width", 15).attr("height", 15).attr("fill", d => d.color);
+    legend.append("text").attr("x", 22).attr("y", 12).style("font-size", "12px").text(d => d.name);
+
+}).catch(error => console.error("Error loading CSV: ", error));
+</script>
+
+</body>
+</html>
